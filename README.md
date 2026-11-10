@@ -44,17 +44,16 @@ flowchart TD
     subgraph Distribution["4. Pipeline de Publicação"]
         I --> J(Telegram Publisher - bot_promos_sheets.py)
         I --> K(Instagram Manager - insta_manager.py)
+        I --> RLS(Daily Reels Engine - reels_engine.py)
         
         J -->|Formatacao Markdown + Sanitizacao de Imagem| L[Canal Publico Telegram]
         
         K --> M{Formato da Oferta}
         M -->|FOTO| N[Renderizador Pillow 1080x1080 / 1080x1920]
-        M -->|VIDEO| O[FFmpeg + ElevenLabs TTS + Legendas ASS]
-        
         N -->|Publicacao Automatica 9:16| P[Instagram Stories]
         N -->|Controle de Cadencia 4h| Q[Instagram Feed]
-        O -->|Previa Interativa c/ Botoes| R[Admin Telegram - Human-in-the-Loop]
-        R -->|Aprovado via Callback| S[Instagram Reels via Meta Graph API]
+        
+        RLS -->|Top 3 Achados + Split-Screen + ElevenLabs Sync| S[Instagram Reels via Meta Graph API]
     end
 ```
 
@@ -85,6 +84,11 @@ flowchart TD
 ### 5. Controle Human-in-the-Loop via Telegram
 - **Prévia Interativa com Callback Query:** Vídeos e Reels são enviados previamente ao chat do administrador com botões inline (`Aprovar` / `Descartar`).
 - **Interpretação de Linguagem Natural (NLP):** O administrador pode responder a qualquer mensagem de prévia com instruções em texto livre (ex: *"Muda o preço para 89,90 e coloca cupom TECH10"*). O Gemini interpreta a intenção, aplica as alterações na planilha e regera o criativo automaticamente.
+
+### 6. Motor Autônomo de Reels de Alta Retenção (reels_engine.py)
+- **Curadoria Heurística e IA (Top 3 Achados):** Filtra ofertas com alto fator de desejo e apelo visual (gadgets, fones, consoles, eletrônicos, eletroportáteis premium) descartando itens utilitários frios através de scoring conjunto Python + Gemini.
+- **Renderização Dinâmica Split-Screen (1080x1920):** Composição multi-camada com vídeo de fundo hipnótico (ASMR/Craft em rotação diária), vitrine de produto animada, contagem regressiva de preços e legendagem dinâmica palavra-a-palavra sincronizada com a voz neural da ElevenLabs (com fallback para Edge-TTS).
+- **Publicação Automatizada via GitHub Actions:** Workflow diário agendado para o horário nobre de engajamento (18:30 BRT), publicando diretamente no Instagram Reels com histórico anti-repetição na planilha.
 
 ---
 

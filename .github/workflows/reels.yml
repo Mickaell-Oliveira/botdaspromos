@@ -1,0 +1,52 @@
+name: Reels Diario (Instagram)
+
+on:
+  schedule:
+    # 18:30 Horário de Brasília (UTC-3) = 21:30 UTC
+    # Horário nobre de pico de engajamento no Instagram Reels
+    - cron: '30 21 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Forçar publicação mesmo se já postou hoje'
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Dry Run (Apenas gera o vídeo localmente sem publicar)'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  gerar-reels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+      GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+      ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
+      REELS_FORCE: ${{ inputs.force && '1' || '0' }}
+      REELS_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - name: Baixar arquivos do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar o ambiente Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar FFmpeg e Fontes
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Instalar bibliotecas Python
+        run: pip install gspread google-auth google-genai requests Pillow edge-tts
+
+      - name: Gerar e Publicar Reels Diário de Alta Retenção
+        run: python reels_engine.py
