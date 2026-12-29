@@ -37,12 +37,16 @@ TERMOS_BLOQUEADOS_INSTA = [
     'extensao', 'extensão', 'filtro de linha', 'tomada', 'parafuso', 'prego', 'cola ', 'caderno',
     'caneta', 'lapis', 'lápis', 'borracha', 'papel sulfite', 'cueca', 'calcinha', 'meia ', 'meias ',
     'biscoito', 'bolacha', 'chocolate', 'cafe ', 'café ', 'azeite', 'leite', 'macarrao', 'macarrão',
-    'arroz', 'feijao', 'feijão', 'suplemento', 'vitamina'
+    'arroz', 'feijao', 'feijão', 'suplemento', 'vitamina',
+    'cortina', 'capa de cadeira', 'capas de cadeira', 'cozinha completa', 'guarda-roupa',
+    'armario', 'armário', 'escrivaninha', 'mesa de escritorio', 'mesa de escritório', 'estante',
+    'prateleira', 'tapete', 'jogo de cama', 'lencol', 'lençol', 'travesseiro', 'toalha'
 ]
 
 PISOS_CATEGORIA_PRECO = [
     (["ar condicionado", "ar-condicionado", "split inverter"], 1100.0),
     (["geladeira", "refrigerador", "freezer", "lava e seca", "lava-loucas", "lava louças"], 1100.0),
+    (["cozinha completa", "guarda-roupa", "armario de cozinha", "armário de cozinha", "sofa ", "sofá "], 900.0),
     (["lavadora de roupas", "maquina de lavar", "máquina de lavar", "fogao 4 bocas", "fogão 4 bocas", "fogao 5 bocas", "fogão 5 bocas"], 700.0),
     (["smart tv", "televisao", "televisão", "tv 50", "tv 55", "tv 65", "tv 43", "tv 32"], 650.0),
     (["notebook", "macbook", "playstation 5", "ps5", "xbox series", "nintendo switch"], 1200.0),
@@ -124,11 +128,15 @@ CUPONS_INVALIDOS = {
 # 3. VALIDAÇÃO DE PREÇO, DESIGN E VÍDEO
 # ==========================================
 def carregar_fonte(tamanho, negrito=True):
-    caminhos = [
+    caminhos = []
+    if negrito:
+        caminhos.append(os.path.join("assets", "fonts", "Montserrat-ExtraBold.ttf"))
+        caminhos.append(os.path.join("assets", "fonts", "Anton-Regular.ttf"))
+    caminhos.extend([
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if negrito else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "C:/Windows/Fonts/arialbd.ttf" if negrito else "C:/Windows/Fonts/arial.ttf"
-    ]
+    ])
     for caminho in caminhos:
         if os.path.exists(caminho):
             return ImageFont.truetype(caminho, tamanho)
@@ -197,7 +205,7 @@ def validar_oferta_para_publicacao(preco_antigo_raw, preco_novo_raw, cupom_raw):
     desconto_pct = 0.0
     if p_antigo > p_novo:
         desconto_pct = ((p_antigo - p_novo) / p_antigo) * 100.0
-        if desconto_pct >= 95.0:
+        if desconto_pct >= 88.0:
             return False, f"Desconto irreal ({desconto_pct:.0f}%)", desconto_pct, cupom
 
     if desconto_pct >= DESCONTO_MINIMO_PCT:
@@ -205,7 +213,7 @@ def validar_oferta_para_publicacao(preco_antigo_raw, preco_novo_raw, cupom_raw):
     if cupom:
         return True, f"🎟️ Cupom {cupom}", desconto_pct, cupom
 
-    return False, f"Desconto abaixo de 30% ({desconto_pct:.1f}%) e sem cupom válido", desconto_pct, ""
+    return False, f"Desconto abaixo de {DESCONTO_MINIMO_PCT:.0f}% ({desconto_pct:.1f}%) e sem cupom válido", desconto_pct, ""
 
 def formatar_preco(valor):
     """Garante R$, separador de milhar e centavos corretos."""
@@ -228,7 +236,186 @@ def preco_para_fala(preco_formatado):
         return f"{reais} reais e {centavos} centavos"
     return f"{reais} reais"
 
-def desenhar_arte(produto, preco_antigo, preco_novo, cupom, url_img, formato="FOTO", desconto_pct=0.0, caminho_saida="post_insta.jpg"):
+def carregar_imagem_produto(url_img):
+    """Carrega e higieniza imagem do produto a partir de URL HTTP ou caminho local."""
+    try:
+        if url_img and os.path.exists(str(url_img)):
+            prod_img = Image.open(str(url_img)).convert("RGBA")
+        else:
+            resp = requests.get(url_img, headers=HEADERS, timeout=10)
+            if resp.status_code != 200:
+                return None
+            prod_img = Image.open(BytesIO(resp.content)).convert("RGBA")
+            larg_img, alt_img = prod_img.size
+            if "media-amazon.com" not in str(url_img) and "images-amazon.com" not in str(url_img):
+                prod_img = prod_img.crop((0, int(alt_img * 0.15), larg_img, alt_img))
+
+        fundo_branco = Image.new("RGBA", prod_img.size, "WHITE")
+        fundo_branco.paste(prod_img, (0, 0), prod_img)
+        return fundo_branco.convert("RGB")
+    except Exception as e:
+        print(f"[WARN] Falha ao renderizar imagem do produto: {e}")
+        return None
+
+def desenhar_arte_clean(produto, preco_antigo, preco_novo, cupom, url_img, formato="FOTO", desconto_pct=0.0, caminho_saida="post_insta.jpg"):
+    """Renderiza card editorial clean (alta conversão e grade organizada) em 1080x1080 ou 1080x1920."""
+    largura = 1080
+    altura = 1080 if formato == "FOTO" else 1920
+    offset_y = 0 if formato == "FOTO" else 260
+
+    cor_fundo = (243, 246, 252) if formato == "FOTO" else (13, 24, 62)
+    img = Image.new("RGB", (largura, altura), color=cor_fundo)
+    if formato != "FOTO":
+        # Cartão central clean dentro do Story vertical mantendo margens seguras do app
+        draw_bg = ImageDraw.Draw(img)
+        draw_bg.rounded_rectangle([(32, offset_y), (largura - 32, offset_y + 1360)], radius=40, fill=(243, 246, 252))
+
+    draw = ImageDraw.Draw(img)
+    x_ini = 0 if formato == "FOTO" else 32
+    x_fim = largura if formato == "FOTO" else (largura - 32)
+    y_hdr = offset_y
+
+    # 1. Barra superior azul marinho
+    draw.rectangle([(x_ini + 24 if formato != "FOTO" else 0, y_hdr), (x_fim - 24 if formato != "FOTO" else largura, y_hdr + 112)], fill=(13, 24, 62))
+    if formato != "FOTO":
+        draw.rounded_rectangle([(x_ini, y_hdr), (x_fim, y_hdr + 112)], radius=36, fill=(13, 24, 62))
+        draw.rectangle([(x_ini, y_hdr + 56), (x_fim, y_hdr + 112)], fill=(13, 24, 62))
+
+    x_brand = x_ini + 56
+    caminho_mascote = os.path.join("assets", "mascote.png")
+    if os.path.exists(caminho_mascote):
+        try:
+            masc = Image.open(caminho_mascote).convert("RGBA").resize((74, 74), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (74, 74), 0)
+            ImageDraw.Draw(mask).ellipse([(0, 0), (73, 73)], fill=255)
+            img.paste(masc, (x_brand, y_hdr + 19), mask)
+            x_brand += 92
+        except Exception:
+            pass
+
+    f_marca = carregar_fonte(32, True)
+    draw.text((x_brand, y_hdr + 38), "BUG DAS PROMOS", fill=(255, 255, 255), font=f_marca)
+
+    f_tag = carregar_fonte(22, True)
+    txt_tag = "ACHADO VERIFICADO"
+    b_tag = draw.textbbox((0, 0), txt_tag, font=f_tag)
+    w_tag = (b_tag[2] - b_tag[0]) + 32
+    x_tag2 = x_fim - 48
+    x_tag1 = x_tag2 - w_tag
+    draw.rounded_rectangle([(x_tag1, y_hdr + 32), (x_tag2, y_hdr + 80)], radius=22, fill=(255, 210, 0))
+    draw.text((x_tag1 + 16, y_hdr + 44), txt_tag, fill=(13, 24, 62), font=f_tag)
+
+    # 2. Quadro branco elevado do produto
+    card_x1, card_x2 = x_ini + 76, x_fim - 76
+    card_y1 = y_hdr + 144
+    card_h = 460 if formato == "FOTO" else 560
+    card_y2 = card_y1 + card_h
+
+    sombra = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sombra).rounded_rectangle([(card_x1, card_y1 + 10), (card_x2, card_y2 + 10)], radius=34, fill=(13, 24, 62, 32))
+    sombra = sombra.filter(ImageFilter.GaussianBlur(14))
+    img_rgba = img.convert("RGBA")
+    img_rgba.alpha_composite(sombra)
+    img = img_rgba.convert("RGB")
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle([(card_x1, card_y1), (card_x2, card_y2)], radius=34, fill=(255, 255, 255), outline=(218, 226, 242), width=3)
+
+    prod_img = carregar_imagem_produto(url_img)
+    if prod_img is not None:
+        prod_img.thumbnail(((card_x2 - card_x1) - 80, card_h - 60), Image.Resampling.LANCZOS)
+        px = card_x1 + ((card_x2 - card_x1) - prod_img.width) // 2
+        py = card_y1 + (card_h - prod_img.height) // 2
+        img.paste(prod_img, (px, py))
+
+    # Badge de desconto ou cupom no canto superior direito do quadro
+    texto_badge = f"-{desconto_pct:.0f}% OFF" if desconto_pct >= DESCONTO_MINIMO_PCT else (f"CUPOM: {cupom}" if cupom else "OFERTA")
+    cor_badge = (235, 35, 65) if desconto_pct >= DESCONTO_MINIMO_PCT else (18, 54, 155)
+    f_badge = carregar_fonte(28, True)
+    bb_b = draw.textbbox((0, 0), texto_badge, font=f_badge)
+    bw = (bb_b[2] - bb_b[0]) + 38
+    bh = 52
+    bx2 = card_x2 - 22
+    bx1 = bx2 - bw
+    by1 = card_y1 + 22
+    draw.rounded_rectangle([(bx1, by1), (bx2, by1 + bh)], radius=20, fill=cor_badge)
+    draw.text((bx1 + 19, by1 + (bh - (bb_b[3] - bb_b[1])) // 2 - bb_b[1]), texto_badge, fill=(255, 255, 255), font=f_badge)
+
+    # 3. Nome do Produto
+    y_txt = card_y2 + 34
+    f_prod = carregar_fonte(34, True)
+    linhas_prod = quebrar_texto(produto, f_prod, (card_x2 - card_x1) - 20, draw)[:2]
+    for linha in linhas_prod:
+        bb_l = draw.textbbox((0, 0), linha, font=f_prod)
+        lx = (largura - (bb_l[2] - bb_l[0])) / 2
+        draw.text((lx, y_txt), linha, fill=(16, 26, 58), font=f_prod)
+        y_txt += 44
+
+    y_txt += 12 if len(linhas_prod) == 2 else 30
+
+    # 4. Preço Antigo riscado
+    if preco_antigo:
+        f_ant = carregar_fonte(34, True)
+        txt_ant = f"De {preco_antigo}"
+        bb_ant = draw.textbbox((0, 0), txt_ant, font=f_ant)
+        w_ant = bb_ant[2] - bb_ant[0]
+        h_ant = bb_ant[3] - bb_ant[1]
+        ax = (largura - w_ant) / 2
+        draw.text((ax, y_txt), txt_ant, fill=(115, 128, 158), font=f_ant)
+        my = y_txt + h_ant / 2 + bb_ant[1] + 4
+        draw.line([(ax - 8, my), (ax + w_ant + 8, my)], fill=(230, 40, 65), width=4)
+        y_txt += 48
+
+    # 5. Preço Novo em pill amarela de alto contraste (auto-ajustável)
+    tam_preco = 74
+    f_por = carregar_fonte(36, True)
+    while tam_preco > 46:
+        f_novo = carregar_fonte(tam_preco, True)
+        bb_por = draw.textbbox((0, 0), "POR ", font=f_por)
+        bb_val = draw.textbbox((0, 0), preco_novo, font=f_novo)
+        larg_tot = (bb_por[2] - bb_por[0]) + (bb_val[2] - bb_val[0])
+        if larg_tot <= 780:
+            break
+        tam_preco -= 4
+
+    bb_por = draw.textbbox((0, 0), "POR ", font=f_por)
+    bb_val = draw.textbbox((0, 0), preco_novo, font=f_novo)
+    larg_tot = (bb_por[2] - bb_por[0]) + (bb_val[2] - bb_val[0])
+    alt_val = bb_val[3] - bb_val[1]
+    pill_w = larg_tot + 88
+    pill_h = alt_val + 44
+    px1 = (largura - pill_w) / 2
+    py1 = y_txt + 4
+    draw.rounded_rectangle([(px1, py1), (px1 + pill_w, py1 + pill_h)], radius=26, fill=(255, 210, 0), outline=(13, 24, 62), width=4)
+    tx = px1 + 44
+    ty_val = py1 + (pill_h - alt_val) / 2 - bb_val[1]
+    ty_por = ty_val + (alt_val - (bb_por[3] - bb_por[1])) * 0.72
+    draw.text((tx, ty_por), "POR ", fill=(13, 24, 62), font=f_por)
+    draw.text((tx + (bb_por[2] - bb_por[0]), ty_val), preco_novo, fill=(13, 24, 62), font=f_novo)
+
+    y_cta = (altura - 92) if formato == "FOTO" else (y_hdr + 1235)
+    f_cta = carregar_fonte(24, True)
+    txt_cta = f"CUPOM {cupom.upper()}  |  LINK NO TELEGRAM DA BIO" if cupom else "ACESSE OS LINKS NO TELEGRAM (LINK NA BIO)"
+    bb_c = draw.textbbox((0, 0), txt_cta, font=f_cta)
+    cw = max(720, (bb_c[2] - bb_c[0]) + 64)
+    cx1 = (largura - cw) / 2
+    draw.rounded_rectangle([(cx1, y_cta), (cx1 + cw, y_cta + 56)], radius=28, fill=(13, 24, 62))
+    draw.text(((largura - (bb_c[2] - bb_c[0])) / 2, y_cta + (56 - (bb_c[3] - bb_c[1])) / 2 - bb_c[1]), txt_cta, fill=(255, 255, 255), font=f_cta)
+
+    img.save(caminho_saida, quality=95)
+    return caminho_saida
+
+def desenhar_arte(produto, preco_antigo, preco_novo, cupom, url_img, formato="FOTO", desconto_pct=0.0, caminho_saida="post_insta.jpg", estilo="auto"):
+    usar_clean = (
+        estilo == "clean"
+        or (estilo == "auto" and formato == "FOTO" and (sum(ord(c) for c in str(produto)) % 3 != 0))
+    )
+    if usar_clean:
+        return desenhar_arte_clean(
+            produto, preco_antigo, preco_novo, cupom, url_img,
+            formato=formato, desconto_pct=desconto_pct, caminho_saida=caminho_saida
+        )
+
     largura = 1080
     altura = 1080 if formato == "FOTO" else 1920
 
@@ -251,69 +438,65 @@ def desenhar_arte(produto, preco_antigo, preco_novo, cupom, url_img, formato="FO
 
         draw = ImageDraw.Draw(img)
 
-        # 1. Foto do Produto dentro do quadro branco (respeitando o mascote na esquerda: X=385..770, Y=350..595)
-        area_prod_x1 = 385
-        area_prod_x2 = 770
+        # 1. Foto do Produto dentro do quadro branco (margem segura da insignia '%' do mascote)
+        area_prod_x1 = 415
+        area_prod_x2 = 785
         area_prod_y1 = offset_y_template + 345
-        area_prod_y2 = offset_y_template + 595
+        area_prod_y2 = offset_y_template + 592
         larg_max_prod = area_prod_x2 - area_prod_x1
         alt_max_prod = area_prod_y2 - area_prod_y1
 
-        try:
-            resp = requests.get(url_img, headers=HEADERS, timeout=10)
-            if resp.status_code == 200:
-                prod_img = Image.open(BytesIO(resp.content)).convert("RGBA")
-                larg_img, alt_img = prod_img.size
-                if "media-amazon.com" not in str(url_img) and "images-amazon.com" not in str(url_img):
-                    prod_img = prod_img.crop((0, int(alt_img * 0.15), larg_img, alt_img))
+        prod_img = carregar_imagem_produto(url_img)
+        if prod_img is not None:
+            prod_img.thumbnail((larg_max_prod, alt_max_prod), Image.Resampling.LANCZOS)
+            px = area_prod_x1 + (larg_max_prod - prod_img.width) // 2
+            py = area_prod_y1 + (alt_max_prod - prod_img.height) // 2
+            img.paste(prod_img, (px, py))
 
-                fundo_branco = Image.new("RGBA", prod_img.size, "WHITE")
-                fundo_branco.paste(prod_img, (0, 0), prod_img)
-                prod_img = fundo_branco.convert("RGB")
-
-                prod_img.thumbnail((larg_max_prod, alt_max_prod), Image.Resampling.LANCZOS)
-                px = area_prod_x1 + (larg_max_prod - prod_img.width) // 2
-                py = area_prod_y1 + (alt_max_prod - prod_img.height) // 2
-                img.paste(prod_img, (px, py))
-        except Exception as e:
-            print(f"[WARN] Falha ao renderizar imagem do produto: {e}")
-
-        # 2. Nome do Produto na base interna do quadro branco (X=380..775, Y=602..690)
-        f_prod = carregar_fonte(25, True)
-        linhas_prod = quebrar_texto(produto, f_prod, 390, draw)[:2]
+        # 2. Nome do Produto na base interna do quadro branco sem invadir o mascote
+        f_prod = carregar_fonte(23, True)
+        linhas_prod = quebrar_texto(produto, f_prod, 360, draw)[:2]
         y_prod = offset_y_template + (622 if len(linhas_prod) == 1 else 605)
         for linha in linhas_prod:
             bbox = draw.textbbox((0, 0), linha, font=f_prod)
-            x_linha = 380 + (395 - (bbox[2] - bbox[0])) / 2
+            x_linha = area_prod_x1 + (larg_max_prod - (bbox[2] - bbox[0])) / 2
             draw.text((x_linha, y_prod), linha, fill=(20, 35, 90), font=f_prod)
             y_prod += 32
 
         # 3. Preco Antigo: alinhamento e centralizacao na area demarcada
         val_antigo_num = preco_antigo.replace("R$", "").strip() if preco_antigo else ""
         if val_antigo_num:
-            f_antigo = carregar_fonte(40, True)
+            f_antigo = carregar_fonte(38, True)
             bbox_ant = draw.textbbox((0, 0), val_antigo_num, font=f_antigo)
             larg_ant = bbox_ant[2] - bbox_ant[0]
-            x_ant = max(408, 420 + (135 - larg_ant) / 2)
+            x_ant = max(412, 420 + (135 - larg_ant) / 2)
             y_ant = offset_y_template + 822
             draw.text((x_ant + 2, y_ant + 2), val_antigo_num, fill=(10, 25, 80), font=f_antigo)
             draw.text((x_ant, y_ant), val_antigo_num, fill=(255, 230, 230), font=f_antigo)
             meio_y = y_ant + (bbox_ant[3] - bbox_ant[1]) / 2 + 5
             draw.line([(x_ant - 5, meio_y), (x_ant + larg_ant + 5, meio_y)], fill=(255, 70, 70), width=4)
 
-        # 4. Preço Novo em destaque acima da barra amarela ao lado de "POR: R$"
+        # 4. Preço Novo em destaque acima da barra amarela ao lado de "POR: R$" (com trava anti-vazamento)
         val_novo_num = preco_novo.replace("R$", "").strip()
-        tamanho_fonte_novo = 80 if len(val_novo_num) <= 6 else (68 if len(val_novo_num) <= 8 else 58)
+        x_novo = 626
+        tamanho_fonte_novo = 78
+        while tamanho_fonte_novo > 44:
+            f_novo = carregar_fonte(tamanho_fonte_novo, True)
+            bbox_novo = draw.textbbox((0, 0), val_novo_num, font=f_novo)
+            larg_novo = bbox_novo[2] - bbox_novo[0]
+            if x_novo + larg_novo <= 1042:
+                break
+            tamanho_fonte_novo -= 4
+
         f_novo = carregar_fonte(tamanho_fonte_novo, True)
         bbox_novo = draw.textbbox((0, 0), val_novo_num, font=f_novo)
         larg_novo = bbox_novo[2] - bbox_novo[0]
-        x_novo = 618
-        y_novo = offset_y_template + (884 if tamanho_fonte_novo >= 78 else (892 if tamanho_fonte_novo >= 66 else 900))
+        y_novo = offset_y_template + int(884 + (78 - tamanho_fonte_novo) * 0.55)
 
-        # Estende a barra amarela original do template (Y=970..992) até cobrir todo o preço novo
-        x_fim_preco = int(x_novo + larg_novo)
+        # Estende a barra amarela original do template (Y=970..992) com limite seguro da borda direita
+        x_fim_preco = min(1050, int(x_novo + larg_novo + 12))
         if x_fim_preco > 825:
-            larg_extensao = max(1, x_fim_preco - 810)
+            larg_extensao = max(1, min(1050 - 810 - 20, x_fim_preco - 810))
             fatia_meio = template_base.crop((700, 970, 760, 992)).resize((larg_extensao, 22), Image.Resampling.LANCZOS)
             ponta_direita = template_base.crop((825, 970, 845, 992))
             img.paste(fatia_meio, (810, offset_y_template + 970))
@@ -330,7 +513,7 @@ def desenhar_arte(produto, preco_antigo, preco_novo, cupom, url_img, formato="FO
             f_badge = carregar_fonte(24, True)
             bbox_b = draw.textbbox((0, 0), texto_badge, font=f_badge)
             larg_b = (bbox_b[2] - bbox_b[0]) + 36
-            x_b2 = 775
+            x_b2 = 778
             x_b1 = x_b2 - larg_b
             y_b1 = offset_y_template + 328
             y_b2 = y_b1 + 44
@@ -517,19 +700,27 @@ def criar_textos_insta(produto, preco_antigo, preco_novo, cupom, condicao, instr
     obs = f"\nATENÇÃO - O DONO PEDIU ESTA ALTERAÇÃO: {instrucao_extra}" if instrucao_extra else ""
     preco_fala = preco_para_fala(preco_novo)
     prompt = f"""
-    Você é a voz do mascote 'Bug das Promos' — um robô caçador de bugs de preço, hacker do bem, com óculos escuros pixelados.
-    Sua personalidade: direto, rápido, ligeiramente debochado/intimidante, sempre avisando que achou um bug ou desconto absurdo antes que a loja perceba.
-
+    Você escreve copies diretas e naturais para a página de ofertas 'Bug das Promos' no Instagram.
     Produto: {produto}
     Preço Antigo: {preco_antigo}
     Preço Promoção: {preco_novo} ({desconto_pct:.0f}% OFF)
     Preço por extenso: {preco_fala}
     Cupom: {cupom} | Condição: {condicao}{obs}
 
+    Regras para "legenda":
+    - Primeira linha (até 115 caracteres, antes do '... mais') DEVE ser um gancho específico com preço ou queda real, sem parecer texto genérico de IA.
+    - Máximo de 3 emojis na legenda inteira.
+    - Inclua uma chamada curta pedindo para salvar o post ou mandar para quem precisa, e oriente clicar no link da BIO para entrar no grupo do Telegram.
+    - NUNCA mencione envio de link por Direct, NUNCA peça para comentar palavra-chave e NUNCA coloque URL direta.
+    - Finalize com 4 ou 5 hashtags misturando tags médias e de nicho em português.
+
+    Regras para "narracao":
+    - Máximo 16 palavras, natural e ágil, citando produto e preço ({preco_fala}) SEM falar porcentagem de desconto, chamando para o Telegram no link da bio.
+
     Retorne APENAS um JSON válido com estas 2 chaves:
     {{
-        "legenda": "Legenda engajadora para o Instagram, focada em guiar a pessoa para clicar no link da BIO e entrar no nosso grupo VIP do TELEGRAM. NUNCA mencione envio de link por direct e NUNCA coloque o link direto no texto. Inclua 5 hashtags.",
-        "narracao": "Roteiro dinâmico e impactante (máximo 20 palavras) com a persona do robô Otto. Comece com gancho direto (ex: 'Alerta de bug na Amazon!', 'Olha o que o estagiário aprontou!', 'Preço despencou!'). Fale o nome e o preço ({preco_fala}), e termine mandando entrar no Telegram no link da bio antes que o estoque zere."
+        "legenda": "...",
+        "narracao": "..."
     }}
     """
     for modelo in MODELOS_GEMINI:
@@ -546,12 +737,12 @@ def criar_textos_insta(produto, preco_antigo, preco_novo, cupom, condicao, instr
             MODELOS_INDISPONIVEIS.add(modelo)
             continue
 
-    bloco_de = f"❌ De: {preco_antigo}\n" if preco_antigo else ""
-    bloco_cupom = f"🎟️ Cupom: {cupom}\n" if cupom else ""
+    bloco_de = f"De: {preco_antigo} -> " if preco_antigo else ""
+    bloco_cupom = f"Cupom: {cupom}\n" if cupom else ""
     tag_off = f" ({desconto_pct:.0f}% OFF)" if desconto_pct >= DESCONTO_MINIMO_PCT else ""
     return {
-        "legenda": f"🚨 Oferta verificada na Amazon!{tag_off}\n\n📦 {produto}\n{bloco_de}✅ Por: {preco_novo} {condicao}\n{bloco_cupom}\n📲 Acesse o link da nossa Bio e entre no grupo do Telegram para garantir essa oferta antes que acabe!\n\n#ofertas #promocao #amazonbrasil #achadinhos #descontos",
-        "narracao": f"Olha esse desconto na Amazon! {produto} saindo por apenas {preco_fala}! Corre pro nosso grupo do telegram no link da bio!"
+        "legenda": f"{produto} caiu para {preco_novo}{tag_off} na Amazon!\n\n{bloco_de}Por: {preco_novo} {condicao}\n{bloco_cupom}\nSalva esse post para acompanhar o preço e entra no nosso grupo do Telegram pelo link da bio antes que acabe.\n\n#achadinhos #amazonbrasil #ofertasdodia #descontos",
+        "narracao": f"{produto} caiu pra {preco_fala} hoje! Os links estão no Telegram, link na bio."
     }
 
 def enviar_para_aprovacao_admin(indice_linha, formato, caminho_midia, legenda, resumo_val):
