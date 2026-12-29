@@ -1,10 +1,6 @@
 name: Reels Diario (Instagram)
 
 on:
-  schedule:
-    # 18:30 Horário de Brasília (UTC-3) = 21:30 UTC
-    # Horário nobre de pico de engajamento no Instagram Reels
-    - cron: '30 21 * * *'
   workflow_dispatch:
     inputs:
       force:
