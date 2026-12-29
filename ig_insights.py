@@ -268,10 +268,15 @@ def gerar_diagnostico(perfil, posts, resumo_reels, resumo_feed):
         )
 
     if resumo_reels and resumo_feed:
-        mult = resumo_reels["avg_reach"] / max(resumo_feed["avg_reach"], 1.0)
-        achados.append(
-            f"Reels reach is {mult:.1f}x higher than Feed ({resumo_reels['avg_reach']} vs {resumo_feed['avg_reach']} avg reach)."
-        )
+        if resumo_feed["avg_reach"] > 0:
+            mult = resumo_reels["avg_reach"] / resumo_feed["avg_reach"]
+            achados.append(
+                f"Reels reach is {mult:.1f}x higher than Feed ({resumo_reels['avg_reach']} vs {resumo_feed['avg_reach']} avg reach)."
+            )
+        else:
+            achados.append(
+                f"Reels avg reach ({resumo_reels['avg_reach']}) vs Feed avg reach ({resumo_feed['avg_reach']})."
+            )
     elif resumo_reels:
         achados.append(f"Only Reels analyzed ({resumo_reels['count']} posts, {resumo_reels['avg_views']} avg views).")
 

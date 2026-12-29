@@ -24,7 +24,7 @@ ELEVENLABS_VOICE_ID = (os.getenv('ELEVENLABS_VOICE_ID') or 'ycxdm1PRMs962FxyyuJ0
 DESCONTO_MINIMO_PCT = 20.0
 PRECO_MINIMO_INSTA = 80.0
 INTERVALO_MINIMO_FEED_HORAS = 4.0     # Intervalo mínimo (4h) entre posts no Feed para distribuir ao longo do dia
-MAX_POSTS_FEED_DIA = 3                # Teto de 3 publicações por dia no Feed
+MAX_POSTS_FEED_DIA = 0                # Feed focado no Reels diario; ofertas em foto vao apenas para os Stories
 INTERVALO_MINIMO_STORY_MINUTOS = 25   # Intervalo mínimo entre envios no Instagram para não postar várias seguidas
 
 TERMOS_BLOQUEADOS_INSTA = [

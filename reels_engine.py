@@ -67,7 +67,7 @@ MAX_ITENS = 3
 
 T_INICIO_CONTAGEM = 0.22     # Product scene: price count-down start (s)
 T_REVELACAO = 0.78           # Product scene: final price & badge reveal (s)
-SPEED_BG = 1.12              # Slight playback speedup on background clips
+SPEED_BG = 1.00              # Natural playback speed for single background video
 
 FORCAR = os.getenv("REELS_FORCE", "0").strip() == "1"
 DRY_RUN = os.getenv("REELS_DRY_RUN", "0").strip() == "1"
@@ -1324,77 +1324,52 @@ def gerar_capa_reels(itens, texto_gancho, caminho_saida=CAPA_SAIDA):
 
 
 # ==========================================
-# 10. VIDEO ASSEMBLY (non-looping scene-synced background)
+# 10. VIDEO ASSEMBLY (single rotating background per Reel)
 # ==========================================
 def construir_fundo_por_cenas(linha_tempo):
-    """Build one continuous 1080x(H-SPLIT) background track using distinct clips and offsets per scene."""
+    """Build one continuous 1080x(H-SPLIT) background track using a single daily-rotated clip."""
     videos = sorted(glob.glob(os.path.join(DIR_ASSETS, "bg", "*.mp4")))
     if not videos:
         print("   [WARN] No background video in assets/bg: using solid dark studio background.")
         return None
 
-    duracoes_clips = [duracao_midia(v) for v in videos]
     alt_fundo = H - SPLIT
     dia = agora_brt().toordinal()
-    uso_clip = {}
-    lista_txt = os.path.join(DIR_TMP, "bg_list.txt")
-    arquivos_seg = []
-
-    for i, seg in enumerate(linha_tempo):
-        dur_seg = (seg["fim"] - seg["inicio"]) + 0.06
-        c_idx = (dia + i) % len(videos)
-        clip = videos[c_idx]
-        dur_clip = duracoes_clips[c_idx] or 8.0
-
-        k_uso = uso_clip.get(c_idx, 0)
-        uso_clip[c_idx] = k_uso + 1
-
-        need_raw = dur_seg * SPEED_BG
-        seg_out = os.path.join(DIR_TMP, f"bg_seg_{i}.mp4")
-
-        if dur_clip > need_raw + 0.4:
-            if k_uso == 0:
-                inicio = 0.20
-            elif k_uso == 1:
-                inicio = max(0.0, dur_clip - need_raw - 0.25)
-            else:
-                inicio = max(0.0, (dur_clip - need_raw) * 0.5)
-
-            vf = (
-                f"setpts=PTS/{SPEED_BG:.3f},"
-                f"scale={W}:{alt_fundo}:force_original_aspect_ratio=increase,"
-                f"crop={W}:{alt_fundo},setsar=1,fps={FPS},format=yuv420p"
-            )
-            executar([
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-ss", f"{inicio:.3f}", "-i", clip, "-t", f"{dur_seg:.3f}",
-                "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-r", str(FPS),
-                seg_out
-            ])
-        else:
-            # Short clip: build a seamless ping-pong boomerang instead of jumping back to frame 0
-            vf = (
-                f"setpts=PTS/{SPEED_BG:.3f},"
-                f"scale={W}:{alt_fundo}:force_original_aspect_ratio=increase,"
-                f"crop={W}:{alt_fundo},setsar=1,fps={FPS},format=yuv420p,"
-                f"split[a][b];[b]reverse[br];[a][br]concat=n=2:v=1:a=0,loop=-1:size=3000"
-            )
-            executar([
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-i", clip, "-vf", vf, "-t", f"{dur_seg:.3f}",
-                "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-r", str(FPS),
-                seg_out
-            ])
-
-        arquivos_seg.append(seg_out)
-        print(f"   [INFO] Scene {i + 1} background: {os.path.basename(clip)} (pass={k_uso + 1}, {dur_seg:.2f}s)")
-
-    with open(lista_txt, "w", encoding="utf-8") as f:
-        for p in arquivos_seg:
-            f.write(f"file '{os.path.abspath(p).replace(os.sep, '/')}'\n")
-
+    clip = videos[dia % len(videos)]
+    dur_clip = duracao_midia(clip) or 8.0
+    dur_total = (linha_tempo[-1]["fim"] - linha_tempo[0]["inicio"]) + 0.10
     bg_sync = os.path.join(DIR_TMP, "bg_sync.mp4")
-    executar(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lista_txt, "-c", "copy", bg_sync])
+
+    if dur_clip >= dur_total * SPEED_BG + 0.10:
+        vf = (
+            f"setpts=PTS/{SPEED_BG:.3f},"
+            f"scale={W}:{alt_fundo}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{alt_fundo},setsar=1,fps={FPS},format=yuv420p"
+        )
+        executar([
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", clip, "-t", f"{dur_total:.3f}",
+            "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-r", str(FPS),
+            bg_sync
+        ])
+        modo = "single-pass"
+    else:
+        # Smooth ping-pong boomerang avoids hard jump cuts when the clip is shorter than the Reel
+        vf = (
+            f"setpts=PTS/{SPEED_BG:.3f},"
+            f"scale={W}:{alt_fundo}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{alt_fundo},setsar=1,fps={FPS},format=yuv420p,"
+            f"split[a][b];[b]reverse[br];[a][br]concat=n=2:v=1:a=0,loop=-1:size=3000"
+        )
+        executar([
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", clip, "-vf", vf, "-t", f"{dur_total:.3f}",
+            "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-r", str(FPS),
+            bg_sync
+        ])
+        modo = "boomerang"
+
+    print(f"   [INFO] Background video: {os.path.basename(clip)} ({modo}, {dur_total:.2f}s)")
     return bg_sync
 
 
