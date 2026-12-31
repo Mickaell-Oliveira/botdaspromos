@@ -18,6 +18,7 @@ NOME_DA_PLANILHA = (os.getenv('NOME_DA_PLANILHA') or 'BugdasPromos').strip()
 AMAZON_TAG = (os.getenv('AMAZON_TAG') or 'bugdaspromo07-20').strip()
 DESCONTO_MINIMO_PCT = 12.0
 PRECO_MINIMO_INSTA = 80.0
+EXIGIR_PRECO_AMAZON = (os.getenv('EXIGIR_PRECO_AMAZON') or '1').strip() == '1'
 
 TERMOS_BLOQUEADOS_INSTA = [
     'pilha', 'bateria', 'cr2032', 'alcalina', 'papel higiênico', 'papel higienico',
@@ -367,7 +368,8 @@ def consultar_pagina_amazon(asin):
         "preco_atual_amz": "",
         "preco_antigo_amz": "",
         "desconto_pct_amz": 0.0,
-        "cupom_amz": ""
+        "cupom_amz": "",
+        "disponivel": True
     }
     try:
         url = f"https://www.amazon.com.br/dp/{asin}"
@@ -376,6 +378,12 @@ def consultar_pagina_amazon(asin):
             return info
 
         soup = BeautifulSoup(resp.text, 'html.parser')
+
+        elem_indisp = soup.select_one('#outOfStock, #availability')
+        if elem_indisp:
+            txt_disp = elem_indisp.get_text(" ", strip=True).lower()
+            if any(p in txt_disp for p in ("indisponível", "indisponivel", "não disponível", "nao disponivel", "sem estoque")):
+                info["disponivel"] = False
 
         elem_titulo = soup.select_one('#productTitle, #title')
         if elem_titulo:
@@ -569,13 +577,47 @@ def extrair_dados_python(texto_post, info_amazon):
     # 4. Condição
     condicao = "no PIX" if "pix" in texto_post.lower() else ("à vista" if "vista" in texto_post.lower() else "")
 
+    if info_amazon.get("disponivel") is False:
+        print("   [VALIDATION] Rejeitado: produto indisponivel na Amazon.")
+        return None
+
     if not titulo or preco_novo_val <= 0:
         return None
+
+    # 4.1 Trava estrita de preco ao vivo na Amazon
+    tem_cupom = bool(cupom or info_amazon.get("cupom_amz"))
+    if EXIGIR_PRECO_AMAZON and p_novo_amz <= 0:
+        print("   [VALIDATION] Rejeitado: preco ao vivo nao confirmado na Amazon.")
+        return None
+
+    if p_novo_amz > 0:
+        if not tem_cupom:
+            if p_novo_amz > preco_novo_val * 1.01:
+                print(f"   [VALIDATION] Preco na Amazon (R$ {p_novo_amz:.2f}) maior que o postado (R$ {preco_novo_val:.2f}). Atualizando para valor real.")
+                preco_novo_val = p_novo_amz
+                if preco_antigo_val <= preco_novo_val:
+                    preco_antigo_val = 0.0
+            elif p_novo_amz < preco_novo_val:
+                preco_novo_val = p_novo_amz
+        elif p_novo_amz > preco_novo_val * 1.35:
+            print(f"   [VALIDATION] Rejeitado: preco base na Amazon (R$ {p_novo_amz:.2f}) subiu muito para o cupom.")
+            return None
 
     # 5. Validacao de Coerencia Categoria x Faixa de Preco
     coerente, motivo_coerencia = validar_coerencia_produto_preco(titulo, preco_novo_val, p_novo_amz)
     if not coerente:
         print(f"   [VALIDATION] Rejeitado por inconsistencia: {motivo_coerencia}")
+        return None
+
+    # 6. Garante que o desconto final ainda atende a regra apos ajuste ao vivo
+    oferta_tmp = {
+        "preco_antigo": float_para_str_planilha(preco_antigo_val),
+        "preco_novo": float_para_str_planilha(preco_novo_val),
+        "cupom": cupom,
+    }
+    aprovado_desc, _, _, _ = validar_oferta_e_desconto(oferta_tmp)
+    if not aprovado_desc:
+        print("   [VALIDATION] Rejeitado: desconto real insuficiente apos checagem ao vivo.")
         return None
 
     return {

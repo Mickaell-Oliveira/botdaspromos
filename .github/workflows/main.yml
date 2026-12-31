@@ -45,3 +45,7 @@ jobs:
         run: |
           python -c "p='insta_manager.py'; txt=open(p).read().replace('\u00a0',' ').replace('\t','    '); open(p,'w').write(txt)"
           python insta_manager.py
+
+      - name: 4. Responder Comentarios com Link no Direct (Comment-to-DM)
+        continue-on-error: true
+        run: python ig_comment_responder.py

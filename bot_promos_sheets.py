@@ -4,6 +4,7 @@ import json
 import time
 import requests
 import gspread
+from bs4 import BeautifulSoup
 from io import BytesIO
 from google.oauth2.service_account import Credentials
 from google import genai
@@ -128,6 +129,50 @@ def formatar_preco(valor):
     centavos = int(round((val_float - inteiro) * 100))
     inteiro_fmt = f"{inteiro:,}".replace(",", ".")
     return f"R$ {inteiro_fmt},{centavos:02d}"
+
+def verificar_preco_ao_vivo_amazon(link, preco_anunciado_str, cupom=""):
+    """Consulta a pagina da Amazon antes do envio para garantir preco atualizado e estoque."""
+    preco_anunciado = preco_para_float(preco_anunciado_str)
+    if not link or not str(link).startswith("http") or preco_anunciado <= 0:
+        return "inconclusivo", 0.0
+    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0'}
+    try:
+        r_link = requests.get(link, headers=headers, allow_redirects=True, timeout=10)
+        url_final = r_link.url or link
+        m_asin = re.search(r'/(?:dp|gp/product)/([A-Z0-9]{10})', url_final)
+        if not m_asin:
+            return "inconclusivo", 0.0
+
+        resp = requests.get(f"https://www.amazon.com.br/dp/{m_asin.group(1)}", headers=headers, timeout=10)
+        if resp.status_code != 200:
+            return "inconclusivo", 0.0
+
+        soup = BeautifulSoup(resp.text, 'html.parser')
+        elem_indisp = soup.select_one('#outOfStock, #availability')
+        if elem_indisp:
+            txt_disp = elem_indisp.get_text(" ", strip=True).lower()
+            if any(p in txt_disp for p in ("indisponível", "indisponivel", "não disponível", "nao disponivel", "sem estoque")):
+                return "indisponivel", 0.0
+
+        elem_preco = soup.select_one(
+            '.priceToPay .a-offscreen, .apexPriceToPay .a-offscreen, '
+            '#corePriceDisplay_desktop_feature_div .a-price .a-offscreen, '
+            '#corePrice_feature_div .a-price .a-offscreen, '
+            '#priceblock_ourprice, #priceblock_dealprice'
+        )
+        if not elem_preco:
+            return "inconclusivo", 0.0
+
+        live_price = preco_para_float(elem_preco.get_text(strip=True))
+        if live_price <= 0:
+            return "inconclusivo", 0.0
+        if not cupom and live_price > preco_anunciado * 1.02:
+            return "subiu", live_price
+        if live_price < preco_anunciado:
+            return "ok_menor", live_price
+        return "ok", live_price
+    except Exception:
+        return "inconclusivo", 0.0
 
 def gerar_copy_telegram(produto, preco_antigo, preco_novo, link, cupom, condicao, desconto_pct=0.0):
     """Gera a copy padronizada do Telegram instantaneamente (poupa 100% da cota da IA)."""
@@ -447,8 +492,27 @@ def processar_planilha():
                 planilha.update_cell(indice_planilha, COL_STATUS_TG, f"Descartado: {resumo_val}")
                 continue
 
+            status_amz, preco_amz = verificar_preco_ao_vivo_amazon(
+                linha.get('Link', ''),
+                linha.get('Preco_Novo', ''),
+                cupom_limpo
+            )
+            if status_amz == "indisponivel":
+                print(f"[INFO] Descartando linha {indice_planilha} ({produto}): indisponivel na Amazon")
+                planilha.update_cell(indice_planilha, COL_STATUS_TG, "Descartado: Indisponivel na Amazon")
+                continue
+            if status_amz == "subiu":
+                print(f"[INFO] Descartando linha {indice_planilha} ({produto}): preco subiu para R$ {preco_amz:.2f}")
+                planilha.update_cell(indice_planilha, COL_STATUS_TG, f"Descartado: Preco subiu (R$ {preco_amz:.2f})")
+                continue
+
             preco_antigo_fmt = formatar_preco(linha.get('Preco_Antigo', ''))
-            preco_novo_fmt = formatar_preco(linha.get('Preco_Novo', ''))
+            preco_novo_fmt = formatar_preco(preco_amz) if status_amz == "ok_menor" else formatar_preco(linha.get('Preco_Novo', ''))
+            if status_amz == "ok_menor":
+                planilha.update_cell(indice_planilha, COL_PRECO_NOVO, preco_novo_fmt)
+                p_ant_f = preco_para_float(preco_antigo_fmt)
+                if p_ant_f > preco_amz > 0:
+                    desconto_pct = ((p_ant_f - preco_amz) / p_ant_f) * 100.0
 
             print(f"[INFO] Publicando oferta no canal {TELEGRAM_CHAT_ID}: {produto} ({ preco_antigo_fmt } -> { preco_novo_fmt })")
             texto = gerar_copy_telegram(

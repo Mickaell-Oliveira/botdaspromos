@@ -30,6 +30,7 @@ from io import BytesIO
 
 import gspread
 import requests
+from bs4 import BeautifulSoup
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import insta_manager as im
@@ -71,6 +72,8 @@ SPEED_BG = 1.00              # Natural playback speed for single background vide
 
 FORCAR = os.getenv("REELS_FORCE", "0").strip() == "1"
 DRY_RUN = os.getenv("REELS_DRY_RUN", "0").strip() == "1"
+REELS_MODE = (os.getenv("REELS_MODE") or "single").strip().lower()
+SKIP_LIVE_CHECK = os.getenv("REELS_SKIP_LIVE_CHECK", "0").strip() == "1"
 
 # Studio dark palette
 FUNDO_TOPO_1 = (9, 14, 30)
@@ -82,6 +85,19 @@ PRETO = (0, 0, 0, 255)
 VERMELHO = (235, 35, 65, 255)
 AZUL_ESCURO = (10, 18, 42)
 AZUL_MARCA = (24, 54, 145)
+
+TERMOS_NICHO_PRINCIPAL = [
+    "placa de video", "placa de vídeo", "rtx ", "rx 6", "rx 7", "rx 9", "ryzen", "intel core",
+    "ssd nvme", "memoria ram", "memória ram", "placa mae", "placa-mãe", "gabinete gamer",
+    "fonte 650w", "fonte 750w", "water cooler", "monitor gamer", "144hz", "165hz", "180hz", "240hz",
+    "notebook gamer", "teclado mecanico", "teclado mecânico", "mouse gamer", "headset gamer",
+    "microfone", "fifine", "hyperx", "razer", "logitech", "redragon", "attack shark",
+    "dualsense", "ps5", "playstation 5", "xbox", "nintendo switch", "steam deck",
+    "alexa", "echo dot", "echo show", "echo pop", "fire tv", "robo aspirador", "robô aspirador",
+    "aspirador robô", "fechadura digital", "camera wi-fi", "câmera wi-fi", "lampada smart",
+    "lâmpada smart", "tomada smart", "ar condicionado", "ar-condicionado", "split inverter",
+    "smart tv", "projetor"
+]
 
 TERMOS_ALTO_DESEJO = [
     "iphone", "apple", "airpods", "ipad", "macbook", "galaxy", "samsung", "xiaomi", "redmi", "poco",
@@ -242,7 +258,7 @@ def compor_centro(dst, src, cx, cy, escala=1.0):
     compor(dst, src, cx - src.width / 2, cy - src.height / 2)
 
 
-def render_texto(linhas, f, cor=BRANCO, stroke=8, espaco=8, max_w=None, cores=None):
+def render_texto(linhas, f, cor=BRANCO, stroke=8, espaco=8, max_w=None, max_h=None, cores=None):
     linhas = [l for l in linhas if l]
     if not linhas:
         return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
@@ -263,6 +279,9 @@ def render_texto(linhas, f, cor=BRANCO, stroke=8, espaco=8, max_w=None, cores=No
     if max_w and img.width > max_w:
         r = max_w / img.width
         img = img.resize((max_w, max(1, int(img.height * r))), Image.LANCZOS)
+    if max_h and img.height > max_h:
+        r = max_h / img.height
+        img = img.resize((max(1, int(img.width * r)), max_h), Image.LANCZOS)
     return img
 
 
@@ -385,6 +404,31 @@ def icone_telegram(lado=210):
     return img
 
 
+def icone_comentario(lado=210):
+    img = Image.new("RGBA", (lado, lado), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([(0, 0), (lado - 1, lado - 1)], fill=(0, 175, 255, 255), outline=BRANCO, width=8)
+    s = lado / 210.0
+    d.rounded_rectangle([(46 * s, 54 * s), (164 * s, 134 * s)], radius=int(26 * s), fill=BRANCO)
+    d.polygon([(72 * s, 130 * s), (98 * s, 130 * s), (64 * s, 162 * s)], fill=BRANCO)
+    for dx in (80, 105, 130):
+        r = 8 * s
+        d.ellipse([(dx * s - r, 94 * s - r), (dx * s + r, 94 * s + r)], fill=(12, 24, 62, 255))
+    return img
+
+
+def carregar_mascote_limpo(max_lado=230):
+    caminho_mascote = os.path.join(DIR_ASSETS, "mascote.png")
+    if not os.path.exists(caminho_mascote):
+        return None
+    m = Image.open(caminho_mascote).convert("RGBA")
+    bbox_m = m.getbbox()
+    if bbox_m:
+        m = m.crop(bbox_m)
+    m.thumbnail((max_lado, max_lado), Image.LANCZOS)
+    return m
+
+
 def seta_cima(larg=116, alt=130):
     img = Image.new("RGBA", (larg, alt), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -432,7 +476,9 @@ def ler_historico(ws):
 def nota_heuristica(produto, preco):
     t = produto.lower()
     nota = 5
-    if any(k in t for k in TERMOS_ALTO_DESEJO):
+    if any(k in t for k in TERMOS_NICHO_PRINCIPAL):
+        nota += 4
+    elif any(k in t for k in TERMOS_ALTO_DESEJO):
         nota += 3
     if any(k in t for k in TERMOS_BAIXO_APELO):
         nota -= 4
@@ -480,6 +526,7 @@ def coletar_candidatos(linhas_usadas):
         candidatos.append({
             "linha": idx,
             "produto": produto,
+            "link": str(linha.get("Link", "")).strip(),
             "preco_antigo": im.formatar_preco(str(linha.get("Preco_Antigo", ""))),
             "preco_novo": im.formatar_preco(str(linha.get("Preco_Novo", ""))),
             "preco_novo_f": preco_novo_f,
@@ -496,27 +543,25 @@ def coletar_candidatos(linhas_usadas):
 
 
 def avaliar_apelo(candidatos):
-    """Asks Gemini for a 0-10 scroll-stopping desirability score."""
+    """Asks Gemini for a 0-10 scroll-stopping desirability score prioritizing Gamer/Tech/Smart/Climate."""
     if not candidatos:
         return
     lista = "\n".join(
         f"{i} | {c['produto']} | {c['preco_novo']} | {c['desconto']:.0f}% OFF" for i, c in enumerate(candidatos)
     )
     prompt = (
-        "Você é curador de uma página de achados da Amazon no Instagram cujo objetivo é viralizar Reels.\n"
-        "Dê uma nota de 0 a 10 para o 'fator uau' de cada produto: o quanto uma pessoa comum pararia de rolar "
-        "o feed para ver esse produto em um Reels.\n"
-        "Notas altas (8-10): eletrônicos e gadgets desejados (fones, smartwatches, celulares, consoles, caixas de som, "
-        "Kindle, Echo, smart TVs), marcas fortes (Apple, Samsung, JBL, Sony, Xiaomi, Nintendo, LEGO, Nike, Stanley, Acer), "
-        "eletroportáteis que todo mundo quer (air fryer, cafeteira de cápsula, robô aspirador), perfumes importados "
-        "e itens curiosos ou virais.\n"
-        "Notas baixas (0-4): móveis e itens de escritório/casa comuns (mesa, cadeira, capa de cadeira, cortina, estante, "
-        "cozinha completa), utilidades genéricas, ferramentas, peças, organizadores e produtos sem marca ou apelo.\n"
+        "Você é curador de uma página de achados Tech, Gamer e Casa Inteligente da Amazon no Instagram.\n"
+        "Dê uma nota de 0 a 10 para o 'fator uau' de cada produto em um Reels:\n"
+        "Notas máximas (9-10): PC Gamer e hardware (placa de vídeo RTX/RX, Ryzen, SSD NVMe, memória RAM, monitor gamer 144Hz+, "
+        "notebook gamer), periféricos desejados (mouse/teclado mecânico, headset, controle PS5/Xbox), casa inteligente "
+        "(Echo/Alexa, robô aspirador, fechadura digital, Smart TV) e ar-condicionado split inverter.\n"
+        "Notas altas (7-8): eletrônicos e eletroportáteis fortes (JBL, Sony, Apple, Samsung, Xiaomi, Air Fryer, cafeteira).\n"
+        "Notas baixas (0-4): móveis e itens de casa comuns (mesa, cadeira, capa de cadeira, cortina, estante, cozinha completa), "
+        "ferramentas simples, peças, organizadores e produtos sem marca.\n"
         "Desconto alto NÃO compensa produto sem apelo.\n"
-        "Para cada item, retorne também 'categoria' (uma palavra, ex: fone, console, cozinha, perfume) e "
-        "'nome_curto' (2 a 4 palavras com marca e tipo, ex: 'Fone JBL Tune 520', sem códigos longos de modelo).\n\n"
+        "Para cada item, retorne também 'categoria' (uma palavra) e 'nome_curto' (2 a 4 palavras com marca e tipo).\n\n"
         f"Itens (id | produto | preço | desconto):\n{lista}\n\n"
-        'Retorne APENAS JSON no formato: {"itens": [{"id": 0, "nota": 8, "categoria": "fone", "nome_curto": "Fone JBL Tune 520"}]}'
+        'Retorne APENAS JSON no formato: {"itens": [{"id": 0, "nota": 9, "categoria": "gpu", "nome_curto": "RTX 4060 Galax"}]}'
     )
     dados = gemini_json(prompt)
     if not dados:
@@ -537,7 +582,60 @@ def avaliar_apelo(candidatos):
             c["nome_curto"] = nome
 
 
-def escolher_itens(candidatos):
+def verificar_preco_ao_vivo_item(item):
+    """Verify Amazon live price and stock right before rendering a Reel. Returns False if expired/out-of-stock."""
+    if SKIP_LIVE_CHECK:
+        return True
+    link = item.get("link", "")
+    if not link or not link.startswith("http"):
+        return True
+    try:
+        r_link = requests.get(link, headers=im.HEADERS, allow_redirects=True, timeout=10)
+        url_final = r_link.url or link
+        m_asin = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", url_final)
+        if not m_asin:
+            return True
+        resp = requests.get(f"https://www.amazon.com.br/dp/{m_asin.group(1)}", headers=im.HEADERS, timeout=10)
+        if resp.status_code != 200:
+            return True
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        elem_indisp = soup.select_one("#outOfStock, #availability")
+        if elem_indisp:
+            txt_disp = elem_indisp.get_text(" ", strip=True).lower()
+            if any(p in txt_disp for p in ("indisponível", "indisponivel", "não disponível", "nao disponivel", "sem estoque")):
+                print(f"   [VALIDATION] Reels skipped ({item['nome_curto']}): out of stock on Amazon.")
+                return False
+
+        elem_preco = soup.select_one(
+            ".priceToPay .a-offscreen, .apexPriceToPay .a-offscreen, "
+            "#corePriceDisplay_desktop_feature_div .a-price .a-offscreen, "
+            "#corePrice_feature_div .a-price .a-offscreen, "
+            "#priceblock_ourprice, #priceblock_dealprice"
+        )
+        if not elem_preco:
+            return True
+
+        live_price = im.preco_para_float(elem_preco.get_text(strip=True))
+        if live_price <= 0:
+            return True
+
+        if not item.get("cupom") and live_price > item["preco_novo_f"] * 1.02:
+            print(f"   [VALIDATION] Reels skipped ({item['nome_curto']}): live price rose ({item['preco_novo']} -> R$ {live_price:.2f}).")
+            return False
+
+        if live_price < item["preco_novo_f"]:
+            item["preco_novo_f"] = live_price
+            item["preco_novo"] = im.formatar_preco(live_price)
+            p_ant_f = im.preco_para_float(item.get("preco_antigo", ""))
+            if p_ant_f > live_price:
+                item["desconto"] = ((p_ant_f - live_price) / p_ant_f) * 100.0
+        return True
+    except Exception:
+        return True
+
+
+def escolher_itens(candidatos, max_itens=MAX_ITENS):
     total = max(1, len(candidatos))
     for c in candidatos:
         bonus_recencia = 10.0 if c["recente"] else 7.0 * (1 - c["ordem_recencia"] / total)
@@ -560,6 +658,8 @@ def escolher_itens(candidatos):
             cat = c["categoria"] or c["nome_curto"].split()[0].lower()
             if cat in categorias:
                 continue
+            if not verificar_preco_ao_vivo_item(c):
+                continue
             img = baixar_imagem_produto(c["url_img"])
             if img is None:
                 continue
@@ -568,7 +668,7 @@ def escolher_itens(candidatos):
             categorias.add(cat)
             linhas_escolhidas.add(c["linha"])
             print(f"   [INFO] Selected (min={nota_min}): {c['nome_curto']} | {c['preco_novo']} | nota {c['nota']:.0f} | score {c['score']:.0f}")
-            if len(escolhidos) >= MAX_ITENS:
+            if len(escolhidos) >= max_itens:
                 return escolhidos
     return escolhidos
 
@@ -598,6 +698,20 @@ def roteiro_padrao(itens):
             falas.append(f"{it['nome_curto']} caiu de {{PRECO_ANTIGO}} pra {{PRECO_NOVO}}!")
         else:
             falas.append(f"{it['nome_curto']} tá só {{PRECO_NOVO}} hoje!")
+    if len(itens) == 1:
+        it = itens[0]
+        return {
+            "texto_gancho": random.choice(["PREÇO DERRUBADO", "ACHADO DE HOJE", "OLHA ESSE PREÇO"]),
+            "fala_gancho": random.choice([
+                "Esse achado acabou de despencar na Amazon.",
+                "Olha o preço que achei na Amazon.",
+                "Se você procura isso, para tudo agora.",
+            ]),
+            "falas_itens": falas,
+            "fala_cta": "Comenta LINK aqui que eu te mando no Direct!",
+            "legenda_abertura": f"{it['nome_curto']} caiu para {it['preco_novo']} na Amazon! Comenta LINK que eu te envio.",
+            "hashtags": ["#achadinhos", "#amazonbrasil", "#techbrasil", "#setupgamer"],
+        }
     return {
         "texto_gancho": random.choice(["3 ACHADOS ABSURDOS", "PREÇOS DERRUBADOS", "ERRO NA AMAZON?"]),
         "fala_gancho": random.choice([
@@ -606,8 +720,8 @@ def roteiro_padrao(itens):
             "Três preços que não fazem sentido.",
         ]),
         "falas_itens": falas,
-        "fala_cta": "Links no grupo do Telegram, clica na bio!",
-        "legenda_abertura": "Três ofertas que despencaram de preço na Amazon hoje.",
+        "fala_cta": "Comenta LINK aqui que eu te mando no Direct!",
+        "legenda_abertura": "Três ofertas que despencaram de preço hoje! Comenta LINK que te envio.",
         "hashtags": ["#achadinhos", "#amazonbrasil", "#promocao", "#ofertasdodia"],
     }
 
@@ -629,24 +743,25 @@ def gerar_roteiro(itens):
             info += f" | cupom {it['cupom']}"
         linhas_itens.append(info)
 
+    alvo_seg = "11 a 14 segundos" if n == 1 else "15 a 18 segundos"
+    max_palavras_item = 15 if n == 1 else 11
     prompt = (
-        "Você escreve roteiros curtos para o Instagram Reels da página 'Bug das Promos' (achados da Amazon).\n"
+        "Você escreve roteiros curtos para o Instagram Reels da página 'Bug das Promos' (achados Tech, Gamer e Casa Inteligente da Amazon).\n"
         "Tom: natural, rápido, urgente e conversacional em português do Brasil (sem soar robótico).\n"
-        f"Crie um roteiro enxuto para um vídeo de 15 a 18 segundos com {n} achados de hoje:\n"
+        f"Crie um roteiro enxuto para um vídeo de {alvo_seg} com {n} achado(s) de hoje:\n"
         + "\n".join(linhas_itens) + "\n\n"
         "REGRAS OBRIGATÓRIAS DE FALA (ÁUDIO):\n"
-        "- fala_gancho: até 7 palavras, gancho direto e humano (ex: 'A Amazon derrubou esses preços agora').\n"
-        "- texto_gancho: versão curta para a tela/capa, 3 a 4 palavras impactantes (ex: '3 ACHADOS ABSURDOS').\n"
-        f"- falas_itens: lista com exatamente {n} frases curtas (até 11 palavras cada), na mesma ordem.\n"
+        "- fala_gancho: até 7 palavras, gancho direto e humano.\n"
+        "- texto_gancho: versão curta para a tela/capa, 2 a 4 palavras impactantes (ex: 'PREÇO DERRUBADO' ou '3 ACHADOS ABSURDOS').\n"
+        f"- falas_itens: lista com exatamente {n} frase(s) curta(s) (até {max_palavras_item} palavras cada), na mesma ordem.\n"
         "  * PROIBIDO falar porcentagem de desconto ('%', 'por cento', 'off', 'de desconto') na fala! O desconto aparece na tela.\n"
-        "  * Quando houver preço antigo, use os marcadores {PRECO_ANTIGO} e {PRECO_NOVO} (ex: 'Air Fryer Oster caiu de {PRECO_ANTIGO} pra {PRECO_NOVO}!').\n"
+        "  * Quando houver preço antigo, use os marcadores {PRECO_ANTIGO} e {PRECO_NOVO} (ex: 'Monitor Acer caiu de {PRECO_ANTIGO} pra {PRECO_NOVO}!').\n"
         "  * Se não houver preço antigo, use apenas {PRECO_NOVO}.\n"
-        "- fala_cta: até 9 palavras chamando para o grupo do Telegram no link da bio.\n"
+        "- fala_cta: até 10 palavras pedindo para comentar 'LINK' para receber o link oficial no Direct.\n"
         "- Proibido emojis nas falas.\n\n"
         "REGRAS DA LEGENDA (TEXTO):\n"
         "- legenda_abertura: 1 frase chamativa com no máximo 115 caracteres (antes do 'ver mais'), natural, sem jargão de IA, máximo 2 emojis.\n"
-        "- hashtags: lista com exatamente 4 ou 5 hashtags relevantes (mistura de amplas e nicho).\n"
-        "- Nunca mencione Direct ou 'comente EU QUERO'.\n\n"
+        "- hashtags: lista com exatamente 4 ou 5 hashtags relevantes (mistura de amplas e nicho).\n\n"
         "Retorne APENAS JSON válido com as chaves: texto_gancho, fala_gancho, falas_itens, fala_cta, legenda_abertura, hashtags."
     )
     dados = gemini_json(prompt)
@@ -729,8 +844,8 @@ def montar_legenda(roteiro, itens, voz):
 
     linhas += [
         "",
-        "Salva esse vídeo pra conferir depois e envia pra quem tava procurando!",
-        "Os links estão no nosso grupo do Telegram (link na bio).",
+        "Comenta LINK que eu te envio o link oficial da Amazon no Direct!",
+        "Quer receber ofertas relâmpago antes? Entra no grupo do Telegram na bio.",
         "",
         " ".join(hashtags[:5]),
     ]
@@ -963,11 +1078,14 @@ def mixar_audio(voz_wav, eventos, duracao_total, destino):
 # 9. FRAME RENDERER & DEDICATED REELS COVER
 # ==========================================
 class Renderizador:
-    def __init__(self, itens, linha_tempo, texto_gancho, duracao_total):
+    def __init__(self, itens, linha_tempo, texto_gancho, duracao_total, fullscreen=False):
         self.itens = itens
         self.segs = linha_tempo
         self.total = duracao_total
         self.n = len(itens)
+        self.caption_y = 1525 if fullscreen else CAPTION_Y
+        self.canvas_h = H if fullscreen else LAYER_H
+        self.topo_h = H if fullscreen else SPLIT
 
         self.f_gancho = fonte(136, "display")
         self.f_sub = fonte(46, "ui")
@@ -981,10 +1099,10 @@ class Renderizador:
         self.f_cta1 = fonte(66, "ui")
         self.f_cta2 = fonte(118, "display")
 
-        self.fundo_topo = textura_estudiotopo(W, SPLIT)
+        self.fundo_topo = textura_estudiotopo(W, self.topo_h)
 
         linhas_gancho = quebrar_linhas(texto_gancho.upper(), self.f_gancho, 940, 3)
-        self.img_gancho = render_texto(linhas_gancho, self.f_gancho, BRANCO, stroke=9, max_w=980)
+        self.img_gancho = render_texto(linhas_gancho, self.f_gancho, BRANCO, stroke=9, max_w=960, max_h=245)
         self.img_sub_gancho = selo_texto(
             f"TOP {self.n} DE HOJE", self.f_sub, AMARELO, (12, 18, 40, 255), pad_x=34, pad_y=14, raio=28
         )
@@ -1018,21 +1136,12 @@ class Renderizador:
         self.valores = [(im.preco_para_float(it["preco_antigo"]), it["preco_novo_f"]) for it in itens]
         self._cache_precos = {}
 
-        self.img_cta1 = render_texto(["OS LINKS ESTÃO NO"], self.f_cta1, BRANCO, stroke=6, max_w=980)
-        self.img_cta2 = render_texto(["GRUPO DO TELEGRAM"], self.f_cta2, AMARELO, stroke=8, max_w=980)
-        self.img_cta3 = selo_texto("TOQUE NO LINK DA BIO", fonte(40, "ui"), AMARELO, (12, 18, 40, 255), pad_x=30, pad_y=14, raio=28)
-        self.img_telegram = icone_telegram()
+        self.img_cta1 = render_texto(["QUER O LINK?"], self.f_cta1, BRANCO, stroke=6, max_w=980)
+        self.img_cta2 = render_texto(["COMENTE 'LINK'"], self.f_cta2, AMARELO, stroke=8, max_w=980)
+        self.img_cta3 = selo_texto("QUE EU MANDO NO DIRECT!", fonte(40, "ui"), AMARELO, (12, 18, 40, 255), pad_x=30, pad_y=14, raio=28)
+        self.img_comentario = icone_comentario()
         self.img_seta = seta_cima()
-
-        self.mascote = None
-        caminho_mascote = os.path.join(DIR_ASSETS, "mascote.png")
-        if os.path.exists(caminho_mascote):
-            m = Image.open(caminho_mascote).convert("RGBA")
-            bbox_m = m.getbbox()
-            if bbox_m:
-                m = m.crop(bbox_m)
-            m.thumbnail((230, 230), Image.LANCZOS)
-            self.mascote = m
+        self.mascote = carregar_mascote_limpo(230)
 
         self.blocos_legenda = self._montar_blocos_legenda()
         self._cache_legenda = {}
@@ -1111,7 +1220,7 @@ class Renderizador:
                         atual = j
                 img = self._imagem_legenda(i, atual)
                 escala = 1.12 - 0.12 * ease_out((t - bloco["inicio"]) / 0.08)
-                compor_centro(camada, img, W / 2, CAPTION_Y, escala)
+                compor_centro(camada, img, W / 2, self.caption_y, escala)
                 return
 
     # ---------- progress bar & price pill ----------
@@ -1161,17 +1270,17 @@ class Renderizador:
 
     # ---------- scenes ----------
     def _cena_gancho(self, topo, u):
-        # Keep key elements centered inside Y=420..1080 (also grid-friendly if previewed)
-        compor_centro(topo, self.img_marca, W / 2, 465)
-        escala = 1.45 - 0.45 * ease_out(u / 0.20)
-        compor_centro(topo, self.img_gancho, W / 2, 600, escala)
+        # Strictly spaced vertically inside 1080x1120 so zero overlap occurs in second 1
+        compor_centro(topo, self.img_marca, W / 2, 195)
+        escala = 1.35 - 0.35 * ease_out(u / 0.20)
+        compor_centro(topo, self.img_gancho, W / 2, 425, escala)
         if u > 0.14:
-            compor_centro(topo, self.img_sub_gancho, W / 2, 745, ease_back((u - 0.14) / 0.22))
+            compor_centro(topo, self.img_sub_gancho, W / 2, 645, ease_back((u - 0.14) / 0.22))
         centros = [205, 540, 875] if self.n == 3 else [345, 735]
         for k, mini in enumerate(self.miniaturas[:len(centros)]):
             inicio = 0.22 + 0.14 * k
             if u > inicio:
-                compor_centro(topo, mini, centros[k], 935, ease_back((u - inicio) / 0.22))
+                compor_centro(topo, mini, centros[k], 895, ease_back((u - inicio) / 0.22))
 
     def _cena_produto(self, topo, u, dur, k):
         compor(topo, self.pils_rank[k], 56, 86)
@@ -1217,7 +1326,7 @@ class Renderizador:
         if u > 0.12:
             compor_centro(topo, self.img_cta2, W / 2, 355, ease_back((u - 0.12) / 0.22))
         pulso = 1.0 + 0.06 * math.sin(u * 7.5)
-        compor_centro(topo, self.img_telegram, W / 2, 595, pulso if u > 0.25 else ease_back(u / 0.25))
+        compor_centro(topo, self.img_comentario, W / 2, 595, pulso if u > 0.25 else ease_back(u / 0.25))
         salto = 16 * math.sin(u * 9.0)
         compor_centro(topo, self.img_seta, W / 2, 800 + salto)
         compor_centro(topo, self.img_cta3, W / 2, 955)
@@ -1233,7 +1342,7 @@ class Renderizador:
         return len(self.segs) - 1, self.segs[-1]
 
     def quadro(self, t):
-        camada = Image.new("RGBA", (W, LAYER_H), (0, 0, 0, 0))
+        camada = Image.new("RGBA", (W, self.canvas_h), (0, 0, 0, 0))
         topo = self.fundo_topo.copy()
 
         i, seg = self._segmento(t)
@@ -1258,66 +1367,171 @@ class Renderizador:
         return camada
 
 
+class RenderizadorSingle(Renderizador):
+    """Full-screen 1080x1920 studio renderer for high-desire single-product Reels (no gameplay split)."""
+
+    def __init__(self, itens, linha_tempo, texto_gancho, duracao_total):
+        super().__init__(itens, linha_tempo, texto_gancho, duracao_total, fullscreen=True)
+        self.cartao_hero = cartao_produto(itens[0]["img"], larg=860, alt=580, raio=40)
+        self.cartao_hook = cartao_produto(itens[0]["img"], larg=740, alt=500, raio=36)
+        self.tag_nicho = selo_texto(
+            "ACHADO TECH & GAMER", fonte(34, "ui"), (18, 32, 76, 235), CIANO_DESTAQUE,
+            pad_x=28, pad_y=12, raio=22, borda=(0, 212, 255, 140)
+        )
+        self.img_cta_sub = selo_texto(
+            "ou grupo do Telegram na bio", fonte(34, "ui"), (18, 32, 76, 230), BRANCO,
+            pad_x=26, pad_y=11, raio=20, borda=(255, 255, 255, 90)
+        )
+
+    def _cena_gancho(self, topo, u):
+        compor_centro(topo, self.img_marca, W / 2, 215)
+        escala = 1.32 - 0.32 * ease_out(u / 0.22)
+        compor_centro(topo, self.img_gancho, W / 2, 435, escala)
+        zoom_card = 0.86 + 0.14 * ease_out(u / 0.30) + 0.04 * min(1.0, u / 2.0)
+        compor_centro(topo, self.cartao_hook, W / 2, 935, zoom_card)
+
+    def _cena_produto(self, topo, u, dur, k):
+        compor_centro(topo, self.tag_nicho, W / 2, 170)
+
+        zoom = 1.0 + 0.07 * min(1.0, u / max(dur, 0.1))
+        flutuacao = 8.0 * math.sin(u * 4.2)
+        deslocamento = (1 - ease_out(u / 0.26)) * 220
+        compor_centro(topo, self.cartao_hero, W / 2 + deslocamento, 565 + flutuacao, zoom)
+
+        subida = (1 - ease_out(u / 0.28)) * 40
+        compor_centro(topo, self.nomes[0], W / 2, 965 + subida)
+
+        antigo_f, novo_f = self.valores[0]
+        if self.antigos[0] is not None and u > 0.14:
+            img_ant = self.antigos[0]
+            cx, cy = W / 2, 1082
+            compor_centro(topo, img_ant, cx, cy)
+            progresso = ease_out((u - 0.20) / 0.20)
+            if progresso > 0:
+                x0 = cx - img_ant.width / 2 - 8
+                x1 = x0 + (img_ant.width + 16) * progresso
+                ImageDraw.Draw(topo).line([(x0, cy + 2), (x1, cy + 2)], fill=VERMELHO, width=7)
+
+        if u >= T_INICIO_CONTAGEM:
+            if antigo_f > novo_f > 0 and u < T_REVELACAO:
+                p = ease_out((u - T_INICIO_CONTAGEM) / (T_REVELACAO - T_INICIO_CONTAGEM))
+                valor = antigo_f - (antigo_f - novo_f) * p
+            else:
+                valor = novo_f
+            brilho_t = max(0.0, min(1.0, (u - T_REVELACAO - 0.05) / 0.55)) if u >= T_REVELACAO else 0.0
+            pill = self._pill_preco(fmt_brl(valor), brilho_t)
+            escala = 1.0 + 0.14 * (1 - ease_out((u - T_REVELACAO) / 0.24)) if u >= T_REVELACAO else 1.0
+            compor_centro(topo, pill, W / 2, 1225, escala)
+
+        if u >= T_REVELACAO:
+            entrada_badge = ease_back((u - T_REVELACAO) / 0.22)
+            pulso_badge = 1.0 + 0.04 * math.sin((u - T_REVELACAO) * 8.0)
+            compor_centro(topo, self.badges[0], 860, 295, entrada_badge * pulso_badge)
+
+    def _cena_cta(self, topo, u):
+        compor_centro(topo, self.img_cta1, W / 2, 325, ease_back(u / 0.22))
+        if u > 0.12:
+            compor_centro(topo, self.img_cta2, W / 2, 485, ease_back((u - 0.12) / 0.22))
+        pulso = 1.0 + 0.06 * math.sin(u * 7.5)
+        compor_centro(topo, self.img_comentario, W / 2, 770, pulso if u > 0.25 else ease_back(u / 0.25))
+        compor_centro(topo, self.img_cta3, W / 2, 1020)
+        compor_centro(topo, self.img_cta_sub, W / 2, 1140)
+        if self.mascote is not None:
+            entrada = (1 - ease_out(u / 0.35)) * 320
+            compor(topo, self.mascote, W - self.mascote.width - 28 + entrada, 1185)
+
+    def quadro(self, t):
+        tela = self.fundo_topo.copy()
+        i, seg = self._segmento(t)
+        u = t - seg["inicio"]
+        dur = seg["fim"] - seg["inicio"]
+        if seg["tipo"] == "gancho":
+            self._cena_gancho(tela, u)
+        elif seg["tipo"] == "produto":
+            self._cena_produto(tela, u, dur, seg["indice"])
+        else:
+            self._cena_cta(tela, u)
+
+        if i > 0 and u < 0.09:
+            flash = Image.new("RGBA", tela.size, (255, 255, 255, int(105 * (1 - u / 0.09))))
+            tela.alpha_composite(flash)
+
+        d = ImageDraw.Draw(tela)
+        self._desenhar_barra_topo(d, t)
+        self._desenhar_legenda(tela, t)
+        return tela
+
+
 def gerar_capa_reels(itens, texto_gancho, caminho_saida=CAPA_SAIDA):
     """Render a dedicated 1080x1920 Reels cover whose visuals sit inside the 1080x1080 center grid-safe zone."""
     img = textura_estudiotopo(W, H).convert("RGBA")
 
-    # Subtle top & bottom framing bands outside the 1080x1080 center crop (Y=420..1500)
     d = ImageDraw.Draw(img)
     d.line([(60, 420), (W - 60, 420)], fill=(255, 255, 255, 28), width=2)
     d.line([(60, 1500), (W - 60, 1500)], fill=(255, 255, 255, 28), width=2)
 
-    # Top pill bar inside safe zone (Y=485)
     f_tag = fonte(34, "ui")
     selo_marca = selo_texto("BUG DAS PROMOS", f_tag, BRANCO, AZUL_MARCA + (255,), pad_x=28, pad_y=12, raio=22)
-    selo_reels = selo_texto("TOP ACHADOS", f_tag, VERMELHO, BRANCO, pad_x=26, pad_y=12, raio=22)
+    tag_dir = "OFERTA DO DIA" if len(itens) == 1 else "TOP ACHADOS"
+    selo_reels = selo_texto(tag_dir, f_tag, VERMELHO, BRANCO, pad_x=26, pad_y=12, raio=22)
     gap_topo = 18
     total_w_topo = selo_marca.width + gap_topo + selo_reels.width
     x_ini_topo = (W - total_w_topo) // 2
-    compor(img, selo_marca, x_ini_topo, 462)
-    compor(img, selo_reels, x_ini_topo + selo_marca.width + gap_topo, 462)
+    compor(img, selo_marca, x_ini_topo, 456)
+    compor(img, selo_reels, x_ini_topo + selo_marca.width + gap_topo, 456)
 
-    # Big 2-line headline centered cleanly (Y=560..760)
-    f_tit = fonte(126, "display")
+    f_tit = fonte(116 if len(itens) == 1 else 126, "display")
     linhas_tit = quebrar_linhas(texto_gancho.upper(), f_tit, 920, 2)
-    img_tit = render_texto(linhas_tit, f_tit, BRANCO, stroke=8, espaco=8, max_w=960)
-    if img_tit.height > 235:
-        r = 235 / img_tit.height
-        img_tit = img_tit.resize((max(1, int(img_tit.width * r)), 235), Image.LANCZOS)
-    compor_centro(img, img_tit, W / 2, 665)
+    img_tit = render_texto(linhas_tit, f_tit, BRANCO, stroke=8, espaco=8, max_w=940, max_h=205)
+    compor_centro(img, img_tit, W / 2, 625)
 
-    # 3 product cards side-by-side in Y=820..1240
     n = len(itens)
-    card_w, card_h = 304, 410
-    centros_x = [194, 540, 886] if n >= 3 else ([355, 725] if n == 2 else [540])
-    f_preco_capa = fonte(52, "display")
-    f_off_capa = fonte(34, "display")
-
-    for k, (it, cx) in enumerate(zip(itens[:len(centros_x)], centros_x)):
+    if n == 1:
+        it = itens[0]
+        card_w, card_h = 540, 430
         card = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
         dc = ImageDraw.Draw(card)
-        dc.rounded_rectangle([(0, 0), (card_w - 1, card_h - 1)], radius=28, fill=BRANCO,
-                             outline=(225, 232, 248, 255), width=3)
+        dc.rounded_rectangle([(0, 0), (card_w - 1, card_h - 1)], radius=32, fill=BRANCO,
+                             outline=(225, 232, 248, 255), width=4)
         foto = it["img"].copy()
-        foto.thumbnail((card_w - 36, 260), Image.LANCZOS)
-        card.paste(foto, ((card_w - foto.width) // 2, 26 + (260 - foto.height) // 2))
+        foto.thumbnail((card_w - 60, 280), Image.LANCZOS)
+        card.paste(foto, ((card_w - foto.width) // 2, 24 + (280 - foto.height) // 2))
+        dc.rounded_rectangle([(16, card_h - 110), (card_w - 16, card_h - 14)], radius=22, fill=(14, 24, 58, 255))
+        img_p = render_texto([it["preco_novo"]], fonte(72, "display"), AMARELO, stroke=0, max_w=card_w - 64)
+        compor_centro(card, img_p, card_w / 2, card_h - 62)
+        compor_centro(img, card, W / 2, 995)
 
-        # Navy price bar at bottom of card
-        dc.rounded_rectangle([(12, card_h - 102), (card_w - 12, card_h - 12)], radius=20, fill=(14, 24, 58, 255))
-        txt_preco = it["preco_novo"]
-        img_p = render_texto([txt_preco], f_preco_capa, AMARELO, stroke=0, max_w=card_w - 44)
-        compor_centro(card, img_p, card_w / 2, card_h - 57)
+        badge_txt = f"-{it['desconto']:.0f}% OFF" if it["desconto"] >= 1 else "CUPOM"
+        selo_off = selo_texto(badge_txt, fonte(44, "display"), VERMELHO, BRANCO, pad_x=22, pad_y=10, raio=20, borda=BRANCO)
+        compor_centro(img, selo_off, W / 2 + card_w / 2 - 44, 790)
+    else:
+        card_w, card_h = 304, 410
+        centros_x = [194, 540, 886] if n >= 3 else [355, 725]
+        f_preco_capa = fonte(52, "display")
+        f_off_capa = fonte(34, "display")
 
-        compor_centro(img, card, cx, 1028)
+        for it, cx in zip(itens[:len(centros_x)], centros_x):
+            card = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
+            dc = ImageDraw.Draw(card)
+            dc.rounded_rectangle([(0, 0), (card_w - 1, card_h - 1)], radius=28, fill=BRANCO,
+                                 outline=(225, 232, 248, 255), width=3)
+            foto = it["img"].copy()
+            foto.thumbnail((card_w - 36, 260), Image.LANCZOS)
+            card.paste(foto, ((card_w - foto.width) // 2, 26 + (260 - foto.height) // 2))
 
-        badge_txt = f"-{it['desconto']:.0f}%" if it["desconto"] >= 1 else "CUPOM"
-        selo_off = selo_texto(badge_txt, f_off_capa, VERMELHO, BRANCO, pad_x=18, pad_y=8, raio=16, borda=BRANCO)
-        compor_centro(img, selo_off, cx + card_w / 2 - 42, 834)
+            dc.rounded_rectangle([(12, card_h - 102), (card_w - 12, card_h - 12)], radius=20, fill=(14, 24, 58, 255))
+            img_p = render_texto([it["preco_novo"]], f_preco_capa, AMARELO, stroke=0, max_w=card_w - 44)
+            compor_centro(card, img_p, card_w / 2, card_h - 57)
 
-    # Bottom yellow CTA pill inside grid-safe zone (Y=1355)
+            compor_centro(img, card, cx, 1008)
+
+            badge_txt = f"-{it['desconto']:.0f}%" if it["desconto"] >= 1 else "CUPOM"
+            selo_off = selo_texto(badge_txt, f_off_capa, VERMELHO, BRANCO, pad_x=18, pad_y=8, raio=16, borda=BRANCO)
+            compor_centro(img, selo_off, cx + card_w / 2 - 42, 814)
+
     f_cta = fonte(62, "display")
-    cta_capa = selo_texto("VER OFERTAS AGORA", f_cta, AMARELO, (10, 16, 40, 255), pad_x=52, pad_y=18, raio=34)
-    compor_centro(img, cta_capa, W / 2, 1360)
+    cta_capa = selo_texto("COMENTE 'LINK'", f_cta, AMARELO, (10, 16, 40, 255), pad_x=56, pad_y=18, raio=34)
+    compor_centro(img, cta_capa, W / 2, 1345)
 
     img.convert("RGB").save(caminho_saida, quality=94)
     return caminho_saida
@@ -1417,6 +1631,41 @@ def renderizar_video(renderizador, bg_sync, audio, duracao, saida):
         with open(log_path, "r", encoding="utf-8", errors="replace") as f:
             raise RuntimeError(f"FFmpeg video render failed:\n{f.read()[-1200:]}")
     print(f"   [INFO] Rendered {total_quadros} frames in {time.time() - inicio_render:.0f}s -> {saida}")
+
+
+def renderizar_video_fullscreen(renderizador, audio, duracao, saida):
+    """Pipe 1080x1920 RGBA studio frames straight to FFmpeg (used for single-product mode)."""
+    total_quadros = int(math.ceil(duracao * FPS))
+    dur_video = total_quadros / FPS
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+        "-i", audio,
+        "-vf", "format=yuv420p",
+        "-map", "0:v", "-map", "1:a",
+        "-t", f"{dur_video:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-profile:v", "high", "-r", str(FPS), "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart", saida,
+    ]
+    log_path = os.path.join(DIR_TMP, "ffmpeg_video.log")
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log)
+        inicio_render = time.time()
+        try:
+            for q in range(total_quadros):
+                proc.stdin.write(renderizador.quadro(q / FPS).tobytes())
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+        proc.wait()
+    if proc.returncode != 0:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            raise RuntimeError(f"FFmpeg fullscreen render failed:\n{f.read()[-1200:]}")
+    print(f"   [INFO] Rendered {total_quadros} fullscreen frames in {time.time() - inicio_render:.0f}s -> {saida}")
 
 
 def montar_linha_tempo(segmentos, n_itens):
@@ -1519,7 +1768,16 @@ def publicar_reels(caminho, legenda, caminho_capa=None):
 # 12. MAIN FLOW
 # ==========================================
 def executar_reels_diario():
-    print("[INFO] Daily Reels engine started.")
+    modo_ativo = REELS_MODE
+    if modo_ativo == "auto":
+        modo_ativo = "single" if (agora_brt().toordinal() % 2 == 0) else "top3"
+    if modo_ativo not in ("single", "top3"):
+        modo_ativo = "single"
+
+    max_itens_modo = 1 if modo_ativo == "single" else MAX_ITENS
+    min_itens_modo = 1 if modo_ativo == "single" else 2
+    print(f"[INFO] Daily Reels engine started (mode={modo_ativo}).")
+
     ws = aba_reels()
     postou_hoje, linhas_usadas = ler_historico(ws)
     if postou_hoje and not FORCAR and not DRY_RUN:
@@ -1531,11 +1789,11 @@ def executar_reels_diario():
     candidatos.sort(key=lambda c: (c["nota"], c["desconto"]), reverse=True)
     candidatos = candidatos[:30]
     avaliar_apelo(candidatos)
-    itens = escolher_itens(candidatos)
-    if len(itens) < 2:
-        msg = f"[WARN] Only {len(itens)} high-appeal deals available today. Reels skipped."
+    itens = escolher_itens(candidatos, max_itens=max_itens_modo)
+    if len(itens) < min_itens_modo:
+        msg = f"[WARN] Only {len(itens)} high-appeal live-verified deals available today. Reels skipped."
         print(msg)
-        notificar_admin("Reels diario nao publicado: poucas ofertas com alto apelo visual hoje.")
+        notificar_admin("Reels diario nao publicado: poucas ofertas ativas com alto apelo hoje.")
         return
 
     shutil.rmtree(DIR_TMP, ignore_errors=True)
@@ -1554,9 +1812,14 @@ def executar_reels_diario():
     audio_final = os.path.join(DIR_TMP, "audio_final.m4a")
     mixar_audio(voz_wav, eventos_sonoros(linha_tempo), duracao, audio_final)
 
-    bg_sync = construir_fundo_por_cenas(linha_tempo)
-    renderizador = Renderizador(itens, linha_tempo, roteiro["texto_gancho"], duracao)
-    renderizar_video(renderizador, bg_sync, audio_final, duracao, ARQUIVO_SAIDA)
+    if modo_ativo == "single":
+        renderizador = RenderizadorSingle(itens, linha_tempo, roteiro["texto_gancho"], duracao)
+        renderizar_video_fullscreen(renderizador, audio_final, duracao, ARQUIVO_SAIDA)
+    else:
+        bg_sync = construir_fundo_por_cenas(linha_tempo)
+        renderizador = Renderizador(itens, linha_tempo, roteiro["texto_gancho"], duracao)
+        renderizar_video(renderizador, bg_sync, audio_final, duracao, ARQUIVO_SAIDA)
+
     gerar_capa_reels(itens, roteiro["texto_gancho"], CAPA_SAIDA)
     legenda = montar_legenda(roteiro, itens, voz)
 
