@@ -11,7 +11,7 @@ on:
           - single
           - top3
           - auto
-        default: single
+        default: auto
       force:
         description: 'Forçar publicação mesmo se já postou hoje'
         required: false
@@ -38,7 +38,7 @@ jobs:
       ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
       REELS_VOICE_ID: ${{ secrets.REELS_VOICE_ID }}
       ELEVENLABS_SPEED: ${{ secrets.ELEVENLABS_SPEED || '1.16' }}
-      REELS_MODE: ${{ inputs.mode || 'single' }}
+      REELS_MODE: ${{ inputs.mode || 'auto' }}
       REELS_FORCE: ${{ inputs.force && '1' || '0' }}
       REELS_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
     steps:

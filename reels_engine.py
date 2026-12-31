@@ -72,7 +72,7 @@ SPEED_BG = 1.00              # Natural playback speed for single background vide
 
 FORCAR = os.getenv("REELS_FORCE", "0").strip() == "1"
 DRY_RUN = os.getenv("REELS_DRY_RUN", "0").strip() == "1"
-REELS_MODE = (os.getenv("REELS_MODE") or "single").strip().lower()
+REELS_MODE = (os.getenv("REELS_MODE") or "auto").strip().lower()
 SKIP_LIVE_CHECK = os.getenv("REELS_SKIP_LIVE_CHECK", "0").strip() == "1"
 
 # Studio dark palette
