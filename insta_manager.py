@@ -794,6 +794,23 @@ def obter_url_midia_telegram(msg_telegram, formato):
         print(f"[WARN] Falha ao recuperar midia: {e}")
     return None
 
+_ultimas_msgs_upload_tg = []
+
+def limpar_uploads_temporarios_telegram():
+    """Apaga mensagens temporarias usadas como hospedagem de midia no chat do admin."""
+    if not TELEGRAM_TOKEN or not ADMIN_CHAT_ID or not _ultimas_msgs_upload_tg:
+        return
+    while _ultimas_msgs_upload_tg:
+        msg_id = _ultimas_msgs_upload_tg.pop(0)
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/deleteMessage",
+                data={"chat_id": ADMIN_CHAT_ID, "message_id": msg_id},
+                timeout=8
+            )
+        except Exception:
+            pass
+
 def upload_midia_publica_temporaria(caminho_arquivo):
     """
     Faz upload temporário do arquivo local para gerar uma URL pública direta
@@ -837,7 +854,24 @@ def upload_midia_publica_temporaria(caminho_arquivo):
     except Exception as e:
         print(f"   [WARN] Servico Uguu: {e}")
 
-    # 3. Fallback: CDN Oficial do Telegram (mantém arquivo ativo sem delete prematuro)
+    # 2.5 Fallback: tmpfiles.org (gera link direto /dl/ antes de recorrer ao Telegram CDN)
+    try:
+        with open(caminho_arquivo, "rb") as f:
+            r = requests.post(
+                "https://tmpfiles.org/api/v1/upload",
+                files={"file": (nome_arq, f, mime_type)},
+                headers=HEADERS,
+                timeout=30
+            ).json()
+            url_tmp = r.get("data", {}).get("url", "")
+            if url_tmp.startswith("http"):
+                url_gerada = url_tmp.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
+                print(f"   [INFO] Midia hospedada temporariamente (Tmpfiles): {url_gerada}")
+                return url_gerada
+    except Exception as e:
+        print(f"   [WARN] Servico Tmpfiles: {e}")
+
+    # 3. Fallback: CDN Oficial do Telegram (mensagem silenciosa e removida apos publicacao)
     if TELEGRAM_TOKEN and ADMIN_CHAT_ID:
         try:
             endpoint = "sendVideo" if eh_video else "sendPhoto"
@@ -850,6 +884,8 @@ def upload_midia_publica_temporaria(caminho_arquivo):
                     timeout=30
                 ).json()
             msg_res = resp.get("result", {})
+            if msg_res.get("message_id"):
+                _ultimas_msgs_upload_tg.append(msg_res["message_id"])
             file_id = None
             if eh_video and "video" in msg_res:
                 file_id = msg_res["video"].get("file_id")
@@ -1018,6 +1054,8 @@ def publicar_linha_no_instagram(linha_idx, msg_telegram=None):
 
     except Exception as e:
         return False, str(e)
+    finally:
+        limpar_uploads_temporarios_telegram()
 
 def publicar_story_no_instagram(produto, preco_antigo, preco_novo, cupom, url_img, desconto_pct=0.0):
     """
@@ -1093,6 +1131,8 @@ def publicar_story_no_instagram(produto, preco_antigo, preco_novo, cupom, url_im
             return False, r_pub.get("error", {}).get("message", str(r_pub))
     except Exception as e:
         return False, str(e)
+    finally:
+        limpar_uploads_temporarios_telegram()
 
 def verificar_janelas_instagram(registros):
     """
@@ -1460,11 +1500,6 @@ def processar_fila_instagram():
                     if sucesso_feed:
                         planilha.update_cell(indice, COL_STATUS_INSTA, f"Publicado em {agora_ts}")
                         print(f"   [SUCCESS] Linha {indice} publicada no Feed do Instagram ! (ID: {detalhe_feed})")
-                        if TELEGRAM_TOKEN and ADMIN_CHAT_ID:
-                            requests.post(
-                                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-                                data={"chat_id": ADMIN_CHAT_ID, "text": f"🎉 Oferta publicada automaticamente no Feed ({estado_insta['posts_feed_hoje'] + 1}/{MAX_POSTS_FEED_DIA} hoje) e Stories do Instagram!\n\n📦 {produto}\n💰 {preco_novo}\n🆔 Post ID: {detalhe_feed}"}
-                            )
                     else:
                         print(f"   [ERROR] Falha ao publicar no Feed da Linha {indice}: {detalhe_feed}")
                         if ok_st:
@@ -1503,11 +1538,6 @@ def processar_fila_instagram():
                     if ok_ig:
                         planilha.update_cell(indice, COL_STATUS_INSTA, f"Publicado em {agora_ts}")
                         print(f"   [SUCCESS] Linha {indice} publicada no Feed do Instagram ! (ID: {msg_ig})")
-                        if TELEGRAM_TOKEN and ADMIN_CHAT_ID:
-                            requests.post(
-                                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
-                                data={"chat_id": ADMIN_CHAT_ID, "text": f"🎉 Oferta recente (<2h) publicada no Feed do Instagram ({estado_insta['posts_feed_hoje'] + 1}/{MAX_POSTS_FEED_DIA} hoje)!\n\n📦 {produto_nome}\n💰 {preco_n}\n🆔 Post ID: {msg_ig}"}
-                            )
                     break
 
 if __name__ == "__main__":

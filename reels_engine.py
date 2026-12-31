@@ -1757,11 +1757,14 @@ def publicar_reels(caminho, legenda, caminho_capa=None):
     else:
         return False, "Meta processing timeout"
 
-    pub = requests.post(f"{base_api}/{ig_id}/media_publish",
-                        data={"creation_id": creation_id, "access_token": im.IG_ACCESS_TOKEN}, timeout=60).json()
-    if pub.get("id"):
-        return True, pub["id"]
-    return False, pub.get("error", {}).get("message", str(pub))
+    try:
+        pub = requests.post(f"{base_api}/{ig_id}/media_publish",
+                            data={"creation_id": creation_id, "access_token": im.IG_ACCESS_TOKEN}, timeout=60).json()
+        if pub.get("id"):
+            return True, pub["id"]
+        return False, pub.get("error", {}).get("message", str(pub))
+    finally:
+        im.limpar_uploads_temporarios_telegram()
 
 
 # ==========================================
